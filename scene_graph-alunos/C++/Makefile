@@ -44,8 +44,9 @@ TARGET2 = t2
 TARGET3 = t3
 TARGET_T22 = tarefa22
 TARGET_PROJ2 = proj2
+TARGET_PROJ3 = proj3
 
-all: $(TARGET2) $(TARGET3) $(TARGET_T22) $(TARGET_PROJ2)
+all: $(TARGET2) $(TARGET3) $(TARGET_T22) $(TARGET_PROJ2) $(TARGET_PROJ3)
 
 CORE_SRC = \
   wgpucontext.cpp \
@@ -124,6 +125,9 @@ main_tarefa22.o: main_tarefa22.cpp $(WGPU_STAMP)
 main_proj2.o: main_proj2.cpp $(WGPU_STAMP)
 	$(CPP) $(CPPFLAGS) -c $< -o $@
 
+main_proj3.o: main_proj3.cpp $(WGPU_STAMP)
+	$(CPP) $(CPPFLAGS) -c $< -o $@
+
 $(TARGET2): $(CORE_OBJ) main_2d.o Makefile
 	$(CPP) -o $@ $(CORE_OBJ) main_2d.o $(LDFLAGS)
 
@@ -135,6 +139,9 @@ $(TARGET_T22): $(CORE_OBJ) main_tarefa22.o Makefile
 
 $(TARGET_PROJ2): $(CORE_OBJ) main_proj2.o Makefile
 	$(CPP) -o $@ $(CORE_OBJ) main_proj2.o $(LDFLAGS)
+
+$(TARGET_PROJ3): $(CORE_OBJ) main_proj3.o Makefile
+	$(CPP) -o $@ $(CORE_OBJ) main_proj3.o $(LDFLAGS)
 
 $(WGPU_STAMP):
 	@if [ -d "../../triangle/triangle/C++/deps/wgpu" ]; then \
@@ -153,7 +160,7 @@ $(WGPU_STAMP):
 	touch $@
 
 clean:
-	rm -f $(TARGET2) $(TARGET3) $(TARGET_T22) $(TARGET_PROJ2) $(CORE_OBJ) $(LUXOR_OBJ) main_2d.o main_3d.o main_tarefa22.o main_proj2.o
+	rm -f $(TARGET2) $(TARGET3) $(TARGET_T22) $(TARGET_PROJ2) $(TARGET_PROJ3) $(CORE_OBJ) $(LUXOR_OBJ) main_2d.o main_3d.o main_tarefa22.o main_proj2.o main_proj3.o
 
 distclean: clean
 	rm -rf $(DEPS_DIR)
