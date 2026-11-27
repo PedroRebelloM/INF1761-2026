@@ -10,9 +10,13 @@
 #include "phongmaterial.h"
 #include "pipeline.h"
 #include "pointlight.h"
+#include "sampler.h"
 #include "shader.h"
+#include "skybox.h"
 #include "sphere.h"
 #include "state.h"
+#include "texcube.h"
+#include "textureset.h"
 #include "transform.h"
 #include "wgpucontext.h"
 
@@ -109,8 +113,8 @@ struct PipelinePair {
   PipelinePtr Get(bool msaa) const { return msaa ? msaa4x : msaa1x; }
 };
 
-static PipelinePair pipLit;
-static NodePtr rootNode;
+static PipelinePair pipSkybox, pipLit, pipEnv;
+static NodePtr nodeSkybox, rootNode, nodeEnvObjects;
 static LuxorPtr luxor;
 
 static PipelinePair MakePipelinePair(ShaderPtr shader, PipelineDesc baseDesc) {
@@ -150,6 +154,26 @@ static void initialize(void) {
   normalBuf.arrayStride = 3 * 4;
   normalBuf.attributes.push_back({std::string("normal"), std::nullopt, WGPUVertexFormat_Float32x3, 0});
 
+  // 1. Skybox shader & pipelines (sem escrita de profundidade)
+  ShaderPtr shdSkybox = Shader::Make(device, "../shaders/ilum_frag/skybox_proj3.wgsl", nullptr, "world");
+  shdSkybox->SetVertexBuffers({coordBuf});
+  {
+    PipelineDesc pdSky;
+    WGPUPrimitiveState primSky = {};
+    primSky.cullMode = WGPUCullMode_None;
+    pdSky.primitive = primSky;
+    pdSky.depthStencilMode = DepthStencilMode::Explicit;
+    WGPUDepthStencilState dsSky = {};
+    dsSky.format = WGPUTextureFormat_Depth24Plus;
+    dsSky.depthWriteEnabled = WGPUOptionalBool_False;
+    dsSky.depthCompare = WGPUCompareFunction_Always;
+    dsSky.stencilReadMask = 0xFFFFFFFF;
+    dsSky.stencilWriteMask = 0xFFFFFFFF;
+    pdSky.depthStencil = dsSky;
+    pipSkybox = MakePipelinePair(shdSkybox, pdSky);
+  }
+
+  // 2. Shader Phong principal
   ShaderPtr shdLit = Shader::Make(device, "../shaders/ilum_frag/lit_proj3.wgsl", light, "world");
   shdLit->SetVertexBuffers({coordBuf, normalBuf});
 
@@ -159,9 +183,28 @@ static void initialize(void) {
   pd.primitive = prim;
   pipLit = MakePipelinePair(shdLit, pd);
 
+  // 3. Shader de reflexao de ambiente (cubemap)
+  ShaderPtr shdEnv = Shader::Make(device, "../shaders/ilum_frag/env_reflect_proj3.wgsl", light, "world");
+  shdEnv->SetVertexBuffers({coordBuf, normalBuf});
+  pipEnv = MakePipelinePair(shdEnv, pd);
+
+  // Textura cubemap e samplers (skybox + reflexao de ambiente)
+  TexCubePtr skyTex = TexCube::Make(device, "sky_texture", "../images/skybox.jpg");
+  SamplerPtr skySampler = Sampler::Make(device, "sky_sampler",
+                                        WGPUAddressMode_ClampToEdge, WGPUAddressMode_ClampToEdge);
+  TextureSetPtr skySet = TextureSet::Make({skyTex.get(), skySampler.get()});
+  shdSkybox->AddTextureSet(skySet.get());
+
+  TexCubePtr envTex = TexCube::Make(device, "env_texture", "../images/skybox.jpg");
+  SamplerPtr envSampler = Sampler::Make(device, "env_sampler",
+                                        WGPUAddressMode_ClampToEdge, WGPUAddressMode_ClampToEdge);
+  TextureSetPtr envSet = TextureSet::Make({envTex.get(), envSampler.get()});
+  shdEnv->AddTextureSet(envSet.get());
+
   // Geometrias basicas
   CubePtr cube = Cube::Make(device);
   SpherePtr sphere = Sphere::Make(device, 64, 64);
+  SkyBoxPtr skybox = SkyBox::Make(device);
 
   // Materiais Phong
   PhongMaterialPtr matFloor = PhongMaterial::Make(0.45f, 0.48f, 0.52f);
@@ -180,10 +223,17 @@ static void initialize(void) {
   matPedestal->SetSpecular(0.4f, 0.4f, 0.4f);
   matPedestal->SetShininess(24.0f);
 
+  PhongMaterialPtr matChrome = PhongMaterial::Make(0.92f, 0.94f, 0.98f);
+  matChrome->SetSpecular(1.0f, 1.0f, 1.0f);
+  matChrome->SetShininess(128.0f);
+
   shdLit->AddMaterial(matFloor.get());
   shdLit->AddMaterial(matCube.get());
   shdLit->AddMaterial(matGoldSphere.get());
   shdLit->AddMaterial(matPedestal.get());
+  shdEnv->AddMaterial(matChrome.get());
+
+  nodeSkybox = Node::Make(SkyBoxTransform::Make(), {skySet}, {skybox});
 
   // Chao plano com face superior exatamente em y = 0.0
   TransformPtr trfFloor = Transform::Make();
@@ -226,7 +276,20 @@ static void initialize(void) {
 
   rootNode = Node::Make({nodeFloor, nodeCube, nodeGoldSphere, nodePedestal, nodeLuxor});
 
-  printf("\n=== Projeto 3 (Etapa 2: Cena Base + MSAA + Luminaria Luxor) ===\n");
+  // Esferas cromadas com reflexao de ambiente (cubemap)
+  TransformPtr trfChromeMain = Transform::Make();
+  trfChromeMain->Translate(0.75f, 0.25f + 0.45f, 1.15f);
+  trfChromeMain->Scale(0.45f, 0.45f, 0.45f);
+  NodePtr nodeChromeMain = Node::Make(trfChromeMain, {matChrome, envSet}, {sphere});
+
+  TransformPtr trfChromeSmall = Transform::Make();
+  trfChromeSmall->Translate(-1.65f, 0.35f, -1.15f);
+  trfChromeSmall->Scale(0.35f, 0.35f, 0.35f);
+  NodePtr nodeChromeSmall = Node::Make(trfChromeSmall, {matChrome, envSet}, {sphere});
+
+  nodeEnvObjects = Node::Make({nodeChromeMain, nodeChromeSmall});
+
+  printf("\n=== Projeto 3 (Etapa 3: Cena Base + MSAA + Luminaria + Reflexao de Ambiente) ===\n");
   printf("  Mouse (arraste): Orbitar camera (Arcball)\n");
   printf("  [B] ou [Espaco]: Luminaria - Saltar a la bailarina (nova animacao)\n");
   printf("  [1] / [2]      : Luminaria - Abaixar / Levantar\n");
@@ -279,9 +342,17 @@ static void display() {
   WGPURenderPassEncoder pass = wgpuCommandEncoderBeginRenderPass(encoder, &passDesc);
 
   StatePtr st = State::Make(camera, device, pass, {(int)w, (int)h});
+  pipSkybox.Get(msaaEnabled)->Load(st);
+  nodeSkybox->Render(st);
+  pipSkybox.Get(msaaEnabled)->Unload(st);
+
   pipLit.Get(msaaEnabled)->Load(st);
   rootNode->Render(st);
   pipLit.Get(msaaEnabled)->Unload(st);
+
+  pipEnv.Get(msaaEnabled)->Load(st);
+  nodeEnvObjects->Render(st);
+  pipEnv.Get(msaaEnabled)->Unload(st);
 
   for (const ShaderPtr& shd : st->GetMatrixShaders())
     shd->FlushMatrices();
@@ -408,7 +479,7 @@ int main() {
       double ms = (elapsed * 1000.0) / frameCount;
       char title[128];
       snprintf(title, sizeof(title),
-               "INF1761 - Projeto 3 (Etapa 2) | MSAA: %s | %.1f FPS (%.2f ms)",
+               "INF1761 - Projeto 3 (Etapa 3) | MSAA: %s | %.1f FPS (%.2f ms)",
                msaaEnabled ? "4x" : "1x", fps, ms);
       glfwSetWindowTitle(win, title);
       frameCount = 0;
@@ -417,8 +488,8 @@ int main() {
   }
 
   targets.Release();
-  pipLit = {};
-  rootNode = nullptr;
+  pipSkybox = pipLit = pipEnv = {};
+  nodeSkybox = rootNode = nodeEnvObjects = nullptr;
   luxor = nullptr;
   ctx = nullptr;
 
