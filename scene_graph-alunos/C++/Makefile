@@ -140,8 +140,8 @@ $(TARGET_T22): $(CORE_OBJ) main_tarefa22.o Makefile
 $(TARGET_PROJ2): $(CORE_OBJ) main_proj2.o Makefile
 	$(CPP) -o $@ $(CORE_OBJ) main_proj2.o $(LDFLAGS)
 
-$(TARGET_PROJ3): $(CORE_OBJ) main_proj3.o Makefile
-	$(CPP) -o $@ $(CORE_OBJ) main_proj3.o $(LDFLAGS)
+$(TARGET_PROJ3): $(CORE_OBJ) $(LUXOR_OBJ) main_proj3.o Makefile
+	$(CPP) -o $@ $(CORE_OBJ) $(LUXOR_OBJ) main_proj3.o $(LDFLAGS)
 
 $(WGPU_STAMP):
 	@if [ -d "../../triangle/triangle/C++/deps/wgpu" ]; then \

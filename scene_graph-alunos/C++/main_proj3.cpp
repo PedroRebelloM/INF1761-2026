@@ -5,6 +5,7 @@
 #include "cube.h"
 #include "error.h"
 #include "graphicsmath.h"
+#include "luxor/luxor.h"
 #include "node.h"
 #include "phongmaterial.h"
 #include "pipeline.h"
@@ -110,6 +111,7 @@ struct PipelinePair {
 
 static PipelinePair pipLit;
 static NodePtr rootNode;
+static LuxorPtr luxor;
 
 static PipelinePair MakePipelinePair(ShaderPtr shader, PipelineDesc baseDesc) {
   WGPUMultisampleState ms4 = {};
@@ -208,10 +210,28 @@ static void initialize(void) {
   trfPedestal->Scale(0.65f, 0.25f, 0.65f);
   NodePtr nodePedestal = Node::Make(trfPedestal, {matPedestal}, {cube});
 
-  rootNode = Node::Make({nodeFloor, nodeCube, nodeGoldSphere, nodePedestal});
+  // Luminaria Luxor posicionada sobre o chao (y = 0.0), iniciando abaixada
+  luxor = Luxor::Make(device);
+  for (const PhongMaterialPtr& m : luxor->GetMaterials()) {
+    shdLit->AddMaterial(m.get());
+  }
+  luxor->GetEngine()->StandDown();
+  luxor->GetEngine()->Update(1.0f);
 
-  printf("\n=== Projeto 3 (Etapa 1: Cena Base + MSAA) ===\n");
+  TransformPtr trfLuxorPlacement = Transform::Make();
+  trfLuxorPlacement->Translate(-0.9f, 0.0f, 0.3f);
+  trfLuxorPlacement->Rotate(30.0f, 0.0f, 1.0f, 0.0f);
+  trfLuxorPlacement->Scale(0.03f, 0.03f, 0.03f);
+  NodePtr nodeLuxor = Node::Make(trfLuxorPlacement, {luxor->GetNode()});
+
+  rootNode = Node::Make({nodeFloor, nodeCube, nodeGoldSphere, nodePedestal, nodeLuxor});
+
+  printf("\n=== Projeto 3 (Etapa 2: Cena Base + MSAA + Luminaria Luxor) ===\n");
   printf("  Mouse (arraste): Orbitar camera (Arcball)\n");
+  printf("  [B] ou [Espaco]: Luminaria - Saltar a la bailarina (nova animacao)\n");
+  printf("  [1] / [2]      : Luminaria - Abaixar / Levantar\n");
+  printf("  [3] / [4]      : Luminaria - Pular para frente / tras\n");
+  printf("  [A] / [D]      : Luminaria - Girar cupula\n");
   printf("  [M]            : Alternar MSAA (4x / 1x)\n");
   printf("  [Q]            : Sair\n\n");
   fflush(stdout);
@@ -323,14 +343,28 @@ static void mousebutton(GLFWwindow* win, int button, int action, int mods) {
 static void keyboard(GLFWwindow* win, int key, int scancode, int action, int mods) {
   (void)scancode;
   (void)mods;
-  if (action != GLFW_PRESS) return;
+  if (action != GLFW_PRESS && action != GLFW_REPEAT) return;
 
-  if (key == GLFW_KEY_Q) {
+  if (key == GLFW_KEY_Q && action == GLFW_PRESS) {
     glfwSetWindowShouldClose(win, GLFW_TRUE);
-  } else if (key == GLFW_KEY_M) {
+  } else if (key == GLFW_KEY_M && action == GLFW_PRESS) {
     msaaEnabled = !msaaEnabled;
     printf("MSAA: %s\n", msaaEnabled ? "4x" : "1x (desligado)");
     fflush(stdout);
+  } else if (key == GLFW_KEY_1 && action == GLFW_PRESS) {
+    luxor->GetEngine()->StandDown();
+  } else if (key == GLFW_KEY_2 && action == GLFW_PRESS) {
+    luxor->GetEngine()->StandUp();
+  } else if (key == GLFW_KEY_3 && action == GLFW_PRESS) {
+    luxor->GetEngine()->JumpForward();
+  } else if (key == GLFW_KEY_4 && action == GLFW_PRESS) {
+    luxor->GetEngine()->JumpBackward();
+  } else if ((key == GLFW_KEY_B || key == GLFW_KEY_SPACE) && action == GLFW_PRESS) {
+    luxor->GetEngine()->JumpBallet();
+  } else if (key == GLFW_KEY_A || key == GLFW_KEY_LEFT) {
+    luxor->GetEngine()->TurnHead(5.0f);
+  } else if (key == GLFW_KEY_D || key == GLFW_KEY_RIGHT) {
+    luxor->GetEngine()->TurnHead(-5.0f);
   }
 }
 
@@ -360,9 +394,10 @@ int main() {
 
   while (!glfwWindowShouldClose(win)) {
     double now = glfwGetTime();
-    (void)lastTime;
+    float dt = (float)(now - lastTime);
     lastTime = now;
 
+    luxor->GetEngine()->Update(dt);
     display();
     glfwPollEvents();
 
@@ -373,7 +408,7 @@ int main() {
       double ms = (elapsed * 1000.0) / frameCount;
       char title[128];
       snprintf(title, sizeof(title),
-               "INF1761 - Projeto 3 (Etapa 1) | MSAA: %s | %.1f FPS (%.2f ms)",
+               "INF1761 - Projeto 3 (Etapa 2) | MSAA: %s | %.1f FPS (%.2f ms)",
                msaaEnabled ? "4x" : "1x", fps, ms);
       glfwSetWindowTitle(win, title);
       frameCount = 0;
@@ -384,6 +419,7 @@ int main() {
   targets.Release();
   pipLit = {};
   rootNode = nullptr;
+  luxor = nullptr;
   ctx = nullptr;
 
   glfwDestroyWindow(win);

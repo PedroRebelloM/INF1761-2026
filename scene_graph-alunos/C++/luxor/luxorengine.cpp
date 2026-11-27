@@ -25,6 +25,7 @@ LuxorEngine::LuxorEngine (
 {
   CreateStandDownAnimation();
   CreateJumpForwardAnimation();
+  CreateBalletAnimation();
 }
 
 LuxorEnginePtr LuxorEngine::Make (
@@ -195,6 +196,87 @@ void LuxorEngine::CreateJumpForwardAnimation ()
   m_jump_forward_anim = Animation::Make({move1,move2,move3,move4});
 }
 
+void LuxorEngine::CreateBalletAnimation ()
+{
+  // Fase 1: agacha preparando o impulso
+  MovementPtr move1 = Movement::Make(0.25f);
+  move1->AddRotation(m_trf_haste1,
+                     LinearInterpolator::Make(Vec3{-30.0f,0.0f,0.0f},
+                                              Vec3{-45.0f,0.0f,0.0f}));
+  move1->AddRotation(m_trf_haste2,
+                     LinearInterpolator::Make(Vec3{120.0f,0.0f,0.0f},
+                                              Vec3{155.0f,0.0f,0.0f}));
+  move1->AddRotation(m_trf_haste3,
+                     LinearInterpolator::Make(Vec3{-120.0f,0.0f,0.0f},
+                                              Vec3{-155.0f,0.0f,0.0f}));
+  move1->AddRotation(m_trf_cupula,
+                     LinearInterpolator::Make(Vec3{30.0f,0.0f,0.0f},
+                                              Vec3{55.0f,0.0f,0.0f}));
+
+  // Fase 2: salto vertical estendendo o corpo e girando 180 graus (pirueta)
+  MovementPtr move2 = Movement::Make(0.55f);
+  move2->AddTranslation(m_trf_all,
+                        CubicInterpolator::Make(Vec3{0.0f,0.0f,0.0f},
+                                                Vec3{0.0f,85.0f,0.0f},
+                                                Vec3{0.0f,36.0f,0.0f},
+                                                Vec3{0.0f,0.0f,0.0f}));
+  move2->AddRotation(m_trf_all,
+                     LinearInterpolator::Make(Vec3{0.0f,0.0f,0.0f},
+                                              Vec3{0.0f,180.0f,0.0f}));
+  move2->AddRotation(m_trf_haste1,
+                     LinearInterpolator::Make(Vec3{-45.0f,0.0f,0.0f},
+                                              Vec3{5.0f,0.0f,0.0f}));
+  move2->AddRotation(m_trf_haste2,
+                     LinearInterpolator::Make(Vec3{155.0f,0.0f,0.0f},
+                                              Vec3{25.0f,0.0f,0.0f}));
+  move2->AddRotation(m_trf_haste3,
+                     LinearInterpolator::Make(Vec3{-155.0f,0.0f,0.0f},
+                                              Vec3{-30.0f,0.0f,0.0f}));
+  move2->AddRotation(m_trf_cupula,
+                     LinearInterpolator::Make(Vec3{55.0f,0.0f,0.0f},
+                                              Vec3{15.0f,0.0f,0.0f}));
+
+  // Fase 3: descida completando 360 graus e preparando pouso
+  MovementPtr move3 = Movement::Make(0.55f);
+  move3->AddTranslation(m_trf_all,
+                        CubicInterpolator::Make(Vec3{0.0f,36.0f,0.0f},
+                                                Vec3{0.0f,0.0f,0.0f},
+                                                Vec3{0.0f,0.0f,0.0f},
+                                                Vec3{0.0f,-85.0f,0.0f}));
+  move3->AddRotation(m_trf_all,
+                     LinearInterpolator::Make(Vec3{0.0f,180.0f,0.0f},
+                                              Vec3{0.0f,360.0f,0.0f}));
+  move3->AddRotation(m_trf_haste1,
+                     LinearInterpolator::Make(Vec3{5.0f,0.0f,0.0f},
+                                              Vec3{-50.0f,0.0f,0.0f}));
+  move3->AddRotation(m_trf_haste2,
+                     LinearInterpolator::Make(Vec3{25.0f,0.0f,0.0f},
+                                              Vec3{160.0f,0.0f,0.0f}));
+  move3->AddRotation(m_trf_haste3,
+                     LinearInterpolator::Make(Vec3{-30.0f,0.0f,0.0f},
+                                              Vec3{-160.0f,0.0f,0.0f}));
+  move3->AddRotation(m_trf_cupula,
+                     LinearInterpolator::Make(Vec3{15.0f,0.0f,0.0f},
+                                              Vec3{50.0f,0.0f,0.0f}));
+
+  // Fase 4: amortecimento e retorno a postura "down"
+  MovementPtr move4 = Movement::Make(0.25f);
+  move4->AddRotation(m_trf_haste1,
+                     LinearInterpolator::Make(Vec3{-50.0f,0.0f,0.0f},
+                                              Vec3{-30.0f,0.0f,0.0f}));
+  move4->AddRotation(m_trf_haste2,
+                     LinearInterpolator::Make(Vec3{160.0f,0.0f,0.0f},
+                                              Vec3{120.0f,0.0f,0.0f}));
+  move4->AddRotation(m_trf_haste3,
+                     LinearInterpolator::Make(Vec3{-160.0f,0.0f,0.0f},
+                                              Vec3{-120.0f,0.0f,0.0f}));
+  move4->AddRotation(m_trf_cupula,
+                     LinearInterpolator::Make(Vec3{50.0f,0.0f,0.0f},
+                                              Vec3{30.0f,0.0f,0.0f}));
+
+  m_ballet_anim = Animation::Make({move1, move2, move3, move4});
+}
+
 bool LuxorEngine::StandUp ()
 {
   if (m_curr_anim || m_status != "down")
@@ -232,6 +314,16 @@ bool LuxorEngine::JumpBackward ()
   m_curr_anim = m_jump_forward_anim;
   m_reverse = true;
   m_status = "down";   // next status
+  return true;
+}
+
+bool LuxorEngine::JumpBallet ()
+{
+  if (m_curr_anim || m_status != "down")
+    return false;
+  m_curr_anim = m_ballet_anim;
+  m_reverse = false;
+  m_status = "down";
   return true;
 }
 
