@@ -30,8 +30,9 @@ static WgpuContextPtr ctx;
 static Camera3DPtr camera;
 static ArcballPtr arcball;
 
-// Alterna entre MSAA 4x e 1x (sem amostragem multipla) pela tecla M
+// Alterna entre MSAA 4x/1x (tecla M) e Sombras Planares (tecla S)
 static bool msaaEnabled = true;
+static bool shadowsEnabled = true;
 
 // Render targets para MSAA 4x e 1x
 struct RenderTargets {
@@ -86,18 +87,18 @@ struct RenderTargets {
     msaaColorTex = wgpuDeviceCreateTexture(device, &colorDesc);
     msaaColorView = wgpuTextureCreateView(msaaColorTex, nullptr);
 
-    // Buffer de profundidade 4x MSAA
+    // Buffer de profundidade + stencil 4x MSAA (Depth24PlusStencil8)
     WGPUTextureDescriptor d4Desc = {};
     d4Desc.usage = WGPUTextureUsage_RenderAttachment;
     d4Desc.dimension = WGPUTextureDimension_2D;
     d4Desc.size = {w, h, 1};
-    d4Desc.format = WGPUTextureFormat_Depth24Plus;
+    d4Desc.format = WGPUTextureFormat_Depth24PlusStencil8;
     d4Desc.mipLevelCount = 1;
     d4Desc.sampleCount = 4;
     depthTex4x = wgpuDeviceCreateTexture(device, &d4Desc);
     depthView4x = wgpuTextureCreateView(depthTex4x, nullptr);
 
-    // Buffer de profundidade 1x
+    // Buffer de profundidade + stencil 1x
     WGPUTextureDescriptor d1Desc = d4Desc;
     d1Desc.sampleCount = 1;
     depthTex1x = wgpuDeviceCreateTexture(device, &d1Desc);
@@ -113,9 +114,50 @@ struct PipelinePair {
   PipelinePtr Get(bool msaa) const { return msaa ? msaa4x : msaa1x; }
 };
 
-static PipelinePair pipSkybox, pipLit, pipEnv;
-static NodePtr nodeSkybox, rootNode, nodeEnvObjects;
+static PipelinePair pipSkybox, pipFloor, pipLit, pipEnv, pipShadow;
+static NodePtr nodeSkybox, nodeFloor, nodeLitObjects, nodeEnvObjects;
+static TransformPtr trfShadow;
 static LuxorPtr luxor;
+
+// Calcula matriz 4x4 de projecao de sombra planar sobre o plano (A, B, C, D)
+// a partir da posicao da luz pontual L (equacao do plano: A*x + B*y + C*z + D = 0)
+static Mat4 MakePlanarShadowMatrix(const Vec4& plane, const Vec4& light) {
+  float dot = plane.x * light.x + plane.y * light.y + plane.z * light.z + plane.w * light.w;
+  Mat4 m = {};
+  Mat4Set(m, 0, 0, dot - light.x * plane.x);
+  Mat4Set(m, 0, 1, -light.x * plane.y);
+  Mat4Set(m, 0, 2, -light.x * plane.z);
+  Mat4Set(m, 0, 3, -light.x * plane.w);
+
+  Mat4Set(m, 1, 0, -light.y * plane.x);
+  Mat4Set(m, 1, 1, dot - light.y * plane.y);
+  Mat4Set(m, 1, 2, -light.y * plane.z);
+  Mat4Set(m, 1, 3, -light.y * plane.w);
+
+  Mat4Set(m, 2, 0, -light.z * plane.x);
+  Mat4Set(m, 2, 1, -light.z * plane.y);
+  Mat4Set(m, 2, 2, dot - light.z * plane.z);
+  Mat4Set(m, 2, 3, -light.z * plane.w);
+
+  Mat4Set(m, 3, 0, -light.w * plane.x);
+  Mat4Set(m, 3, 1, -light.w * plane.y);
+  Mat4Set(m, 3, 2, -light.w * plane.z);
+  Mat4Set(m, 3, 3, dot - light.w * plane.w);
+  return m;
+}
+
+static WGPUDepthStencilState MakeDepthStencilBase() {
+  WGPUDepthStencilState ds = {};
+  ds.format = WGPUTextureFormat_Depth24PlusStencil8;
+  ds.depthWriteEnabled = WGPUOptionalBool_True;
+  ds.depthCompare = WGPUCompareFunction_Less;
+  ds.stencilFront = {WGPUCompareFunction_Always, WGPUStencilOperation_Keep,
+                     WGPUStencilOperation_Keep, WGPUStencilOperation_Keep};
+  ds.stencilBack = ds.stencilFront;
+  ds.stencilReadMask = 0xFFFFFFFF;
+  ds.stencilWriteMask = 0xFFFFFFFF;
+  return ds;
+}
 
 static PipelinePair MakePipelinePair(ShaderPtr shader, PipelineDesc baseDesc) {
   WGPUMultisampleState ms4 = {};
@@ -163,13 +205,9 @@ static void initialize(void) {
     primSky.cullMode = WGPUCullMode_None;
     pdSky.primitive = primSky;
     pdSky.depthStencilMode = DepthStencilMode::Explicit;
-    WGPUDepthStencilState dsSky = {};
-    dsSky.format = WGPUTextureFormat_Depth24Plus;
-    dsSky.depthWriteEnabled = WGPUOptionalBool_False;
-    dsSky.depthCompare = WGPUCompareFunction_Always;
-    dsSky.stencilReadMask = 0xFFFFFFFF;
-    dsSky.stencilWriteMask = 0xFFFFFFFF;
-    pdSky.depthStencil = dsSky;
+    pdSky.depthStencil = MakeDepthStencilBase();
+    pdSky.depthStencil.depthWriteEnabled = WGPUOptionalBool_False;
+    pdSky.depthStencil.depthCompare = WGPUCompareFunction_Always;
     pipSkybox = MakePipelinePair(shdSkybox, pdSky);
   }
 
@@ -177,16 +215,63 @@ static void initialize(void) {
   ShaderPtr shdLit = Shader::Make(device, "../shaders/ilum_frag/lit_proj3.wgsl", light, "world");
   shdLit->SetVertexBuffers({coordBuf, normalBuf});
 
+  // Pipeline do chao: grava stencil = 1 em toda a superficie do chao
+  {
+    PipelineDesc pdFloor;
+    WGPUPrimitiveState primFloor = {};
+    primFloor.cullMode = WGPUCullMode_Back;
+    pdFloor.primitive = primFloor;
+    pdFloor.depthStencilMode = DepthStencilMode::Explicit;
+    pdFloor.depthStencil = MakeDepthStencilBase();
+    pdFloor.depthStencil.stencilFront = {WGPUCompareFunction_Always, WGPUStencilOperation_Keep,
+                                         WGPUStencilOperation_Keep, WGPUStencilOperation_Replace};
+    pdFloor.depthStencil.stencilBack = pdFloor.depthStencil.stencilFront;
+    pdFloor.stencilReference = 1;
+    pipFloor = MakePipelinePair(shdLit, pdFloor);
+  }
+
+  // Pipeline dos objetos Phong: teste de profundidade normal, preserva stencil
   PipelineDesc pd;
   WGPUPrimitiveState prim = {};
   prim.cullMode = WGPUCullMode_Back;
   pd.primitive = prim;
+  pd.depthStencilMode = DepthStencilMode::Explicit;
+  pd.depthStencil = MakeDepthStencilBase();
   pipLit = MakePipelinePair(shdLit, pd);
 
   // 3. Shader de reflexao de ambiente (cubemap)
   ShaderPtr shdEnv = Shader::Make(device, "../shaders/ilum_frag/env_reflect_proj3.wgsl", light, "world");
   shdEnv->SetVertexBuffers({coordBuf, normalBuf});
   pipEnv = MakePipelinePair(shdEnv, pd);
+
+  // 4. Shader de sombras planares (stencil == 1 -> zera stencil, alpha blend)
+  ShaderPtr shdShadow = Shader::Make(device, "../shaders/ilum_frag/shadow_planar_proj3.wgsl", nullptr, "world");
+  shdShadow->SetVertexBuffers({coordBuf});
+  shdShadow->SetValue("shadow_color", Vec4{0.0f, 0.0f, 0.0f, 0.45f});
+  {
+    PipelineDesc pdShadow;
+    WGPUPrimitiveState primShadow = {};
+    primShadow.cullMode = WGPUCullMode_None;
+    pdShadow.primitive = primShadow;
+
+    pdShadow.depthStencilMode = DepthStencilMode::Explicit;
+    pdShadow.depthStencil = MakeDepthStencilBase();
+    pdShadow.depthStencil.depthWriteEnabled = WGPUOptionalBool_False;
+    pdShadow.depthStencil.depthCompare = WGPUCompareFunction_LessEqual;
+    pdShadow.depthStencil.depthBias = -2;
+    pdShadow.depthStencil.depthBiasSlopeScale = -2.0f;
+    pdShadow.depthStencil.stencilFront = {WGPUCompareFunction_Equal, WGPUStencilOperation_Keep,
+                                          WGPUStencilOperation_Keep, WGPUStencilOperation_Zero};
+    pdShadow.depthStencil.stencilBack = pdShadow.depthStencil.stencilFront;
+    pdShadow.stencilReference = 1;
+
+    WGPUBlendState blend = {};
+    blend.color = {WGPUBlendOperation_Add, WGPUBlendFactor_SrcAlpha, WGPUBlendFactor_OneMinusSrcAlpha};
+    blend.alpha = {WGPUBlendOperation_Add, WGPUBlendFactor_One, WGPUBlendFactor_OneMinusSrcAlpha};
+    pdShadow.blend = blend;
+
+    pipShadow = MakePipelinePair(shdShadow, pdShadow);
+  }
 
   // Textura cubemap e samplers (skybox + reflexao de ambiente)
   TexCubePtr skyTex = TexCube::Make(device, "sky_texture", "../images/skybox.jpg");
@@ -239,7 +324,8 @@ static void initialize(void) {
   TransformPtr trfFloor = Transform::Make();
   trfFloor->Translate(0.0f, -0.1f, 0.0f);
   trfFloor->Scale(8.0f, 0.1f, 8.0f);
-  NodePtr nodeFloor = Node::Make(trfFloor, {matFloor}, {cube});
+  // Chao separado dos demais objetos para gravar stencil = 1
+  nodeFloor = Node::Make(trfFloor, {matFloor}, {cube});
 
   // Cubo azul apoiado no chao
   TransformPtr trfCube = Transform::Make();
@@ -274,7 +360,7 @@ static void initialize(void) {
   trfLuxorPlacement->Scale(0.03f, 0.03f, 0.03f);
   NodePtr nodeLuxor = Node::Make(trfLuxorPlacement, {luxor->GetNode()});
 
-  rootNode = Node::Make({nodeFloor, nodeCube, nodeGoldSphere, nodePedestal, nodeLuxor});
+  nodeLitObjects = Node::Make({nodeCube, nodeGoldSphere, nodePedestal, nodeLuxor});
 
   // Esferas cromadas com reflexao de ambiente (cubemap)
   TransformPtr trfChromeMain = Transform::Make();
@@ -289,13 +375,18 @@ static void initialize(void) {
 
   nodeEnvObjects = Node::Make({nodeChromeMain, nodeChromeSmall});
 
-  printf("\n=== Projeto 3 (Etapa 3: Cena Base + MSAA + Luminaria + Reflexao de Ambiente) ===\n");
+  // Projecao planar sobre o plano y = 0.002 (logo acima do chao em y = 0.0)
+  trfShadow = Transform::Make();
+  trfShadow->MultMatrix(MakePlanarShadowMatrix(Vec4{0.0f, 1.0f, 0.0f, -0.002f}, kLightPos));
+
+  printf("\n=== Projeto 3: Controles ===\n");
   printf("  Mouse (arraste): Orbitar camera (Arcball)\n");
   printf("  [B] ou [Espaco]: Luminaria - Saltar a la bailarina (nova animacao)\n");
   printf("  [1] / [2]      : Luminaria - Abaixar / Levantar\n");
   printf("  [3] / [4]      : Luminaria - Pular para frente / tras\n");
   printf("  [A] / [D]      : Luminaria - Girar cupula\n");
   printf("  [M]            : Alternar MSAA (4x / 1x)\n");
+  printf("  [S]            : Alternar Sombras Planares (Stencil Buffer)\n");
   printf("  [Q]            : Sair\n\n");
   fflush(stdout);
 }
@@ -332,6 +423,9 @@ static void display() {
   depthAtt.depthClearValue = 1.0f;
   depthAtt.depthLoadOp = WGPULoadOp_Clear;
   depthAtt.depthStoreOp = WGPUStoreOp_Store;
+  depthAtt.stencilClearValue = 0;
+  depthAtt.stencilLoadOp = WGPULoadOp_Clear;
+  depthAtt.stencilStoreOp = WGPUStoreOp_Store;
 
   WGPURenderPassDescriptor passDesc = {};
   passDesc.colorAttachmentCount = 1;
@@ -342,17 +436,36 @@ static void display() {
   WGPURenderPassEncoder pass = wgpuCommandEncoderBeginRenderPass(encoder, &passDesc);
 
   StatePtr st = State::Make(camera, device, pass, {(int)w, (int)h});
+
+  // 1. Skybox (sem escrita de profundidade)
   pipSkybox.Get(msaaEnabled)->Load(st);
   nodeSkybox->Render(st);
   pipSkybox.Get(msaaEnabled)->Unload(st);
 
+  // 2. Chao (grava stencil = 1)
+  pipFloor.Get(msaaEnabled)->Load(st);
+  nodeFloor->Render(st);
+  pipFloor.Get(msaaEnabled)->Unload(st);
+
+  // 3. Objetos Phong (cubos, esfera dourada, luminaria)
   pipLit.Get(msaaEnabled)->Load(st);
-  rootNode->Render(st);
+  nodeLitObjects->Render(st);
   pipLit.Get(msaaEnabled)->Unload(st);
 
+  // 4. Esferas com reflexao de ambiente (cubemap)
   pipEnv.Get(msaaEnabled)->Load(st);
   nodeEnvObjects->Render(st);
   pipEnv.Get(msaaEnabled)->Unload(st);
+
+  // 5. Sombras planares com Stencil Buffer (stencil == 1 -> zera stencil)
+  if (shadowsEnabled) {
+    pipShadow.Get(msaaEnabled)->Load(st);
+    trfShadow->Load(st);
+    nodeLitObjects->Render(st);
+    nodeEnvObjects->Render(st);
+    trfShadow->Unload(st);
+    pipShadow.Get(msaaEnabled)->Unload(st);
+  }
 
   for (const ShaderPtr& shd : st->GetMatrixShaders())
     shd->FlushMatrices();
@@ -422,6 +535,10 @@ static void keyboard(GLFWwindow* win, int key, int scancode, int action, int mod
     msaaEnabled = !msaaEnabled;
     printf("MSAA: %s\n", msaaEnabled ? "4x" : "1x (desligado)");
     fflush(stdout);
+  } else if (key == GLFW_KEY_S && action == GLFW_PRESS) {
+    shadowsEnabled = !shadowsEnabled;
+    printf("Sombras Planares (Stencil): %s\n", shadowsEnabled ? "ON" : "OFF");
+    fflush(stdout);
   } else if (key == GLFW_KEY_1 && action == GLFW_PRESS) {
     luxor->GetEngine()->StandDown();
   } else if (key == GLFW_KEY_2 && action == GLFW_PRESS) {
@@ -479,8 +596,8 @@ int main() {
       double ms = (elapsed * 1000.0) / frameCount;
       char title[128];
       snprintf(title, sizeof(title),
-               "INF1761 - Projeto 3 (Etapa 3) | MSAA: %s | %.1f FPS (%.2f ms)",
-               msaaEnabled ? "4x" : "1x", fps, ms);
+               "INF1761 - Projeto 3 | MSAA: %s | Sombras: %s | %.1f FPS (%.2f ms)",
+               msaaEnabled ? "4x" : "1x", shadowsEnabled ? "ON" : "OFF", fps, ms);
       glfwSetWindowTitle(win, title);
       frameCount = 0;
       fpsTimer = now;
@@ -488,8 +605,9 @@ int main() {
   }
 
   targets.Release();
-  pipSkybox = pipLit = pipEnv = {};
-  nodeSkybox = rootNode = nodeEnvObjects = nullptr;
+  pipSkybox = pipFloor = pipLit = pipEnv = pipShadow = {};
+  nodeSkybox = nodeFloor = nodeLitObjects = nodeEnvObjects = nullptr;
+  trfShadow = nullptr;
   luxor = nullptr;
   ctx = nullptr;
 
